@@ -1,0 +1,296 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  owner
+  admin
+  editor
+  writer
+  viewer
+}
+
+enum SubmissionStatus {
+  draft
+  submitted
+  reviewing
+  approved
+  needs_revision
+  manual_review
+  rejected
+}
+
+enum SourceChannel {
+  telegram
+  web
+}
+
+enum ReviewRunStatus {
+  pending
+  running
+  completed
+  failed
+}
+
+enum Verdict {
+  approved
+  needs_revision
+  manual_review
+  rejected
+}
+
+enum ActorType {
+  user
+  telegram_user
+  system
+  ai
+}
+
+enum CommentType {
+  ai
+  manual
+  system
+}
+
+model User {
+  id               String    @id @default(cuid())
+  email            String    @unique
+  password_hash    String    @map("password_hash")
+  full_name        String    @map("full_name")
+  role             UserRole
+  telegram_user_id String?   @unique @map("telegram_user_id")
+  telegram_username String?  @map("telegram_username")
+  is_active        Boolean   @default(true) @map("is_active")
+  created_at       DateTime  @default(now()) @map("created_at")
+  updated_at       DateTime  @updatedAt @map("updated_at")
+  last_login_at    DateTime? @map("last_login_at")
+
+  telegram_accounts TelegramAccount[]
+  submissions       ScriptSubmission[] @relation("SubmissionAuthor")
+  script_versions     ScriptVersion[]
+  review_runs_created ReviewRun[]      @relation("ReviewRunCreator")
+  review_comments     ReviewComment[]
+  invite_codes_created InviteCode[]    @relation("InviteCreatedBy")
+  invite_codes_used    InviteCode[]    @relation("InviteUsedBy")
+  audit_logs           AuditLog[]
+
+  @@map("users")
+}
+
+model TelegramAccount {
+  id                String   @id @default(cuid())
+  user_id           String   @map("user_id")
+  telegram_user_id  String   @unique @map("telegram_user_id")
+  telegram_username String?  @map("telegram_username")
+  first_name        String?  @map("first_name")
+  last_name         String?  @map("last_name")
+  is_verified       Boolean  @default(false) @map("is_verified")
+  created_at        DateTime @default(now()) @map("created_at")
+  updated_at        DateTime @updatedAt @map("updated_at")
+
+  user User @relation(fields: [user_id], references: [id], onDelete: Cascade)
+
+  @@map("telegram_accounts")
+}
+
+model InviteCode {
+  id                 String    @id @default(cuid())
+  code               String    @unique
+  role               UserRole
+  created_by_user_id String?   @map("created_by_user_id")
+  used_by_user_id    String?   @map("used_by_user_id")
+  expires_at         DateTime? @map("expires_at")
+  used_at            DateTime? @map("used_at")
+  is_active          Boolean   @default(true) @map("is_active")
+  created_at         DateTime  @default(now()) @map("created_at")
+
+  created_by User? @relation("InviteCreatedBy", fields: [created_by_user_id], references: [id])
+  used_by    User? @relation("InviteUsedBy", fields: [used_by_user_id], references: [id])
+
+  @@map("invite_codes")
+}
+
+model Project {
+  id          String   @id @default(cuid())
+  name        String
+  description String?
+  is_active   Boolean  @default(true) @map("is_active")
+  created_at  DateTime @default(now()) @map("created_at")
+  updated_at  DateTime @updatedAt @map("updated_at")
+
+  submissions ScriptSubmission[]
+
+  @@map("projects")
+}
+
+model ScriptSubmission {
+  id                   String            @id @default(cuid())
+  project_id           String            @map("project_id")
+  author_user_id       String            @map("author_user_id")
+  title                String
+  brief                String
+  script_text          String            @map("script_text")
+  source_channel       SourceChannel     @map("source_channel")
+  status               SubmissionStatus
+  current_version      Int               @default(1) @map("current_version")
+  latest_review_run_id String?           @unique @map("latest_review_run_id")
+  archived_at          DateTime?         @map("archived_at")
+  created_at           DateTime          @default(now()) @map("created_at")
+  updated_at           DateTime          @updatedAt @map("updated_at")
+  submitted_at         DateTime?         @map("submitted_at")
+
+  project          Project       @relation(fields: [project_id], references: [id])
+  author             User        @relation("SubmissionAuthor", fields: [author_user_id], references: [id])
+  latest_review_run ReviewRun?  @relation("SubmissionLatestReview", fields: [latest_review_run_id], references: [id])
+  versions           ScriptVersion[]
+  review_runs        ReviewRun[] @relation("SubmissionReviews")
+  comments         ReviewComment[]
+
+  @@index([author_user_id])
+  @@index([status])
+  @@index([project_id])
+  @@map("script_submissions")
+}
+
+model ScriptVersion {
+  id                String   @id @default(cuid())
+  submission_id     String   @map("submission_id")
+  version_number    Int      @map("version_number")
+  script_text       String   @map("script_text")
+  brief             String
+  change_note       String?  @map("change_note")
+  created_by_user_id String  @map("created_by_user_id")
+  created_at        DateTime @default(now()) @map("created_at")
+
+  submission ScriptSubmission @relation(fields: [submission_id], references: [id], onDelete: Cascade)
+  created_by User             @relation(fields: [created_by_user_id], references: [id])
+  review_runs ReviewRun[]
+
+  @@unique([submission_id, version_number])
+  @@map("script_versions")
+}
+
+model ReviewCriterion {
+  id                 String   @id @default(cuid())
+  key                String   @unique
+  name               String
+  description        String
+  weight             Float    @default(1)
+  max_score          Float    @map("max_score")
+  is_active          Boolean  @default(true) @map("is_active")
+  prompt_instruction String   @map("prompt_instruction")
+  created_at         DateTime @default(now()) @map("created_at")
+  updated_at         DateTime @updatedAt @map("updated_at")
+
+  scores ReviewScore[]
+
+  @@map("review_criteria")
+}
+
+model ReviewRun {
+  id                 String          @id @default(cuid())
+  submission_id      String          @map("submission_id")
+  script_version_id  String          @map("script_version_id")
+  status             ReviewRunStatus
+  model_provider     String          @default("openai") @map("model_provider")
+  model_name         String          @map("model_name")
+  overall_score      Float?          @map("overall_score")
+  verdict            Verdict?
+  summary            String?
+  llm_input          Json?           @map("llm_input")
+  llm_output         Json?           @map("llm_output")
+  error_message      String?         @map("error_message")
+  created_by_user_id String?         @map("created_by_user_id")
+  created_at         DateTime        @default(now()) @map("created_at")
+  completed_at       DateTime?       @map("completed_at")
+
+  submission          ScriptSubmission @relation("SubmissionReviews", fields: [submission_id], references: [id], onDelete: Cascade)
+  script_version      ScriptVersion    @relation(fields: [script_version_id], references: [id])
+  created_by          User?            @relation("ReviewRunCreator", fields: [created_by_user_id], references: [id])
+  marked_latest_for   ScriptSubmission? @relation("SubmissionLatestReview")
+  scores              ReviewScore[]
+  comments       ReviewComment[]
+
+  @@index([submission_id])
+  @@map("review_runs")
+}
+
+model ReviewScore {
+  id            String   @id @default(cuid())
+  review_run_id String   @map("review_run_id")
+  criterion_id  String   @map("criterion_id")
+  score         Float
+  max_score     Float    @map("max_score")
+  weight        Float
+  comment       String?
+  evidence      String?
+  created_at    DateTime @default(now()) @map("created_at")
+
+  review_run ReviewRun       @relation(fields: [review_run_id], references: [id], onDelete: Cascade)
+  criterion  ReviewCriterion @relation(fields: [criterion_id], references: [id])
+
+  @@map("review_scores")
+}
+
+model ReviewComment {
+  id             String      @id @default(cuid())
+  submission_id  String      @map("submission_id")
+  review_run_id  String?     @map("review_run_id")
+  author_user_id String?     @map("author_user_id")
+  comment_type   CommentType @map("comment_type")
+  comment_text   String      @map("comment_text")
+  created_at     DateTime    @default(now()) @map("created_at")
+
+  submission ScriptSubmission @relation(fields: [submission_id], references: [id], onDelete: Cascade)
+  review_run ReviewRun?       @relation(fields: [review_run_id], references: [id])
+  author     User?            @relation(fields: [author_user_id], references: [id])
+
+  @@map("review_comments")
+}
+
+model PromptTemplate {
+  id                  String   @id @default(cuid())
+  key                 String   @unique
+  name                String
+  system_prompt       String   @map("system_prompt")
+  user_prompt_template String  @map("user_prompt_template")
+  model_name          String   @map("model_name")
+  temperature         Float    @default(0.3)
+  response_format     String   @default("json_object") @map("response_format")
+  is_active           Boolean  @default(true) @map("is_active")
+  created_at          DateTime @default(now()) @map("created_at")
+  updated_at          DateTime @updatedAt @map("updated_at")
+
+  @@map("prompt_templates")
+}
+
+model AuditLog {
+  id             String    @id @default(cuid())
+  actor_user_id  String?   @map("actor_user_id")
+  actor_type     ActorType @map("actor_type")
+  action         String
+  target_type    String    @map("target_type")
+  target_id      String?   @map("target_id")
+  payload        Json?
+  created_at     DateTime  @default(now()) @map("created_at")
+
+  actor User? @relation(fields: [actor_user_id], references: [id])
+
+  @@index([created_at])
+  @@map("audit_log")
+}
+
+model AppSetting {
+  id         String   @id @default(cuid())
+  key        String   @unique
+  value      String
+  created_at DateTime @default(now()) @map("created_at")
+  updated_at DateTime @updatedAt @map("updated_at")
+
+  @@map("app_settings")
+}
